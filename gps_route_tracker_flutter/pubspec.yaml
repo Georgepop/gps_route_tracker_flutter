@@ -1,0 +1,24 @@
+name: gps_route_tracker
+description: Personal GPS route tracker with background recording.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  geolocator: ^14.1.2
+  google_maps_flutter: ^2.14.0
+  sqflite: ^2.4.2
+  path: ^1.9.1
+  intl: ^0.20.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
