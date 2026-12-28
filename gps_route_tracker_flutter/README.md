@@ -24,7 +24,7 @@ MVP приложения для записи GPS-трека в SQLite с ото�
 
 ## Запуск из исходников
 
-Установите Flutter 3.50.4, JDK 17, Android SDK и rsync. Из корня репозитория выполните
+Установите Flutter 3.50.4, JDK 21, Android SDK и rsync. Из корня репозитория выполните
 
 ```sh
 cd gps_route_tracker_flutter
