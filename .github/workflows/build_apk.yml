@@ -4,8 +4,6 @@ on:
   push:
     branches: ['**']
     tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -36,7 +34,9 @@ jobs:
 
       - name: Generate missing Android files and preserve the tracker
         run: |
-          flutter create --platforms=android --project-name gps_route_tracker --empty --no-pub .
+          # Flutter rewrites pubspec.lock even with --no-pub when run in place.
+          flutter create --platforms=android --no-pub "$RUNNER_TEMP/gps_route_tracker"
+          rsync -a --ignore-existing "$RUNNER_TEMP/gps_route_tracker/android/" android/
           git diff --exit-code -- lib pubspec.yaml pubspec.lock android/app/src/main/AndroidManifest.xml
 
       - name: Install locked dependencies

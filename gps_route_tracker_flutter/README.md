@@ -9,15 +9,46 @@ MVP приложения для записи GPS-трека в SQLite с ото�
 - Показывает расстояние, скорость и историю записей.
 - Использует Android foreground notification и wake lock для продолжения записи при выключенном экране и сворачивании приложения.
 
-## Запуск
-1. Установите Flutter SDK.
-2. Создайте платформенные файлы, если проект собирается с нуля:
-   `flutter create . --platforms=android`
-   (после этого проверьте/восстановите `android/app/src/main/AndroidManifest.xml` из этого архива).
-3. В `android/app/src/main/AndroidManifest.xml` замените `YOUR_GOOGLE_MAPS_API_KEY` на свой ключ Google Maps SDK for Android.
-4. Выполните:
-   `flutter pub get`
-   `flutter run`
+## Как получить APK для проверки
+
+Откройте **Actions → Build Flutter APK** и выберите успешную сборку нужной ветки.
+В разделе **Artifacts** скачайте `release-apk`, распакуйте архив и установите
+`app-release.apk` на Android. Для повторной сборки используйте **Run workflow**.
+Сборка запускается также при отправке изменений в ветку. При отправке тега
+вида `v1.0.1` проверенный APK дополнительно появится в **Releases**.
+
+Это release-сборка для тестирования с отладочной подписью шаблона Flutter.
+Ключ подписи меняется между сборками. Если Android отклоняет обновление из-за
+другой подписи, удаление предыдущей версии также удалит локальную историю.
+Для публикации в Google Play нужен постоянный ключ подписи.
+
+## Запуск из исходников
+
+Установите Flutter 3.50.4, JDK 17, Android SDK и rsync. Из корня репозитория выполните
+
+```sh
+cd gps_route_tracker_flutter
+tmp=$(mktemp -d)
+flutter create --platforms=android --no-pub "$tmp/gps_route_tracker"
+rsync -a --ignore-existing "$tmp/gps_route_tracker/android/" android/
+flutter pub get --enforce-lockfile
+flutter run
+```
+
+Временный проект нужен только для недостающих файлов Android. Так сохраняются
+`pubspec.lock`, код приложения и разрешения в манифесте.
+Для сборки APK выполните `flutter build apk --release --no-pub`.
+Файл появится в `build/app/outputs/flutter-apk/app-release.apk`.
+
+## Google Maps
+
+Без ключа Maps SDK for Android приложение собирается, но карта не загрузится.
+Для локального запуска замените `YOUR_GOOGLE_MAPS_API_KEY` в
+`android/app/src/main/AndroidManifest.xml` перед сборкой. Не коммитьте ключ.
+Для сборок `main` и тегов `v*` добавьте секрет репозитория `GOOGLE_MAPS_API_KEY`.
+Ключ можно извлечь из APK, поэтому ограничьте его использование в Google Cloud.
+Идентификатор приложения — `com.example.gps_route_tracker`, SHA-1 сертификата
+конкретной сборки выводится на этапе проверки APK.
 
 ## Разрешения на телефоне
 - Разрешите точную геопозицию.
