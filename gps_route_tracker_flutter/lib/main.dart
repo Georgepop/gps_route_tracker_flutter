@@ -523,9 +523,12 @@ class _TrackerPageState extends State<TrackerPage> {
                   ...snapshot.data!,
                   if (recording && track.isNotEmpty) List<LatLng>.of(track),
                 ];
-                if (tracks.isEmpty)
-                  return const Center(child: Text('Нет записанных точек'));
-                return RouteMap(tracks: tracks);
+                return RouteMap(
+                  tracks: tracks,
+                  current: tracks.isEmpty && current != null
+                      ? LatLng(current!.latitude, current!.longitude)
+                      : null,
+                );
               },
             ),
         ],

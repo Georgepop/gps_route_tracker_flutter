@@ -11,11 +11,11 @@ CameraFit? fitTracks(Iterable<List<LatLng>> tracks) {
   return CameraFit.coordinates(
     coordinates: points,
     maxZoom: 16,
-    padding: const EdgeInsets.all(40),
+    padding: const EdgeInsets.fromLTRB(32, 32, 32, 76),
   );
 }
 
-class RouteMap extends StatelessWidget {
+class RouteMap extends StatefulWidget {
   const RouteMap({
     super.key,
     required this.tracks,
@@ -31,8 +31,23 @@ class RouteMap extends StatelessWidget {
   final VoidCallback? locate;
 
   @override
+  State<RouteMap> createState() => _RouteMapState();
+}
+
+class _RouteMapState extends State<RouteMap> {
+  // Reuse the tile cache and HTTP client across GPS updates.
+  late final tiles = TileLayer(
+    tileProvider: widget.tileProvider,
+    urlTemplate: mapTileUrlTemplate(mapboxApiKey),
+    userAgentPackageName: 'com.example.gps_route_tracker',
+    maxNativeZoom: mapboxApiKey.isEmpty ? 19 : 20,
+  );
+
+  @override
   Widget build(BuildContext context) {
-    final overview = controller == null;
+    final tracks = widget.tracks;
+    final current = widget.current;
+    final overview = widget.controller == null;
     final colors = [
       Colors.blue,
       Colors.red,
@@ -42,7 +57,7 @@ class RouteMap extends StatelessWidget {
     ];
     Color color(int i) => colors[i % colors.length];
     return FlutterMap(
-      mapController: controller,
+      mapController: widget.controller,
       options: MapOptions(
         initialCenter: current ?? const LatLng(50.1109, 8.6821),
         initialZoom: 14,
@@ -50,12 +65,7 @@ class RouteMap extends StatelessWidget {
         maxZoom: 20,
       ),
       children: [
-        TileLayer(
-          tileProvider: tileProvider,
-          urlTemplate: mapTileUrlTemplate(mapboxApiKey),
-          userAgentPackageName: 'com.example.gps_route_tracker',
-          maxNativeZoom: mapboxApiKey.isEmpty ? 19 : 20,
-        ),
+        tiles,
         PolylineLayer(
           polylines: [
             for (var i = 0; i < tracks.length; i++)
@@ -78,6 +88,16 @@ class RouteMap extends StatelessWidget {
               ),
           ],
         ),
+        if (overview && tracks.isEmpty)
+          const Align(
+            alignment: Alignment.topCenter,
+            child: Card(
+              child: Padding(
+                padding: EdgeInsets.all(8),
+                child: Text('Нет записанных точек'),
+              ),
+            ),
+          ),
         if (!overview)
           Align(
             alignment: Alignment.topRight,
@@ -85,7 +105,7 @@ class RouteMap extends StatelessWidget {
               child: IconButton(
                 tooltip: 'Моё местоположение',
                 icon: const Icon(Icons.my_location),
-                onPressed: locate,
+                onPressed: widget.locate,
               ),
             ),
           ),
@@ -93,7 +113,17 @@ class RouteMap extends StatelessWidget {
           alignment: Alignment.bottomLeft,
           child: Material(
             color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.9),
-            child: Wrap(children: [
+            child:
+                Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+              if (mapboxApiKey.isNotEmpty)
+                ColoredBox(
+                  color: Colors.black87,
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Image.asset('assets/mapbox_logo_icon.png',
+                        width: 85, height: 21, semanticLabel: 'Mapbox'),
+                  ),
+                ),
               if (mapboxApiKey.isNotEmpty)
                 _credit('© Mapbox', 'https://www.mapbox.com/about/maps/'),
               _credit('© OpenStreetMap contributors',

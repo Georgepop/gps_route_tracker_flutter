@@ -47,6 +47,8 @@ flutter run
 Для OpenStreetMap передайте `--dart-define=MAPBOX_ACCESS_TOKEN=`.
 Для загрузки тайлов нужен интернет. Поставщик карты видит запрошенные участки.
 Используйте только публичный токен, так как его можно извлечь из APK.
+[Логотип Mapbox](https://github.com/mapbox/mapbox-maps-android/blob/main/plugin-logo/src/main/res/drawable-xxxhdpi/mapbox_logo_icon.png)
+используется для [атрибуции карты](https://docs.mapbox.com/help/dive-deeper/attribution/).
 
 - На вкладке «Все маршруты» показаны отдельные линии всех записей, включая
   текущую. Одиночные точки отмечены маркерами. Вернитесь в «Трекер» для остановки.
