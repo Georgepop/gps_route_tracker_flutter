@@ -3,7 +3,18 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'routes.dart';
+const mapboxApiKey = String.fromEnvironment(
+  'MAPBOX_ACCESS_TOKEN',
+  defaultValue:
+      'pk.eyJ1IjoiZ2VvcmdlcG9wMTIzIiwiYSI6ImNrNjltMTN5aDAzeXQza21zM25xYnN4bjYifQ.ucBvn3KqtT6rTwYGsF5FYg',
+);
+
+String mapTileUrlTemplate(String mapboxAccessToken) {
+  if (mapboxAccessToken.isNotEmpty) {
+    return 'https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=$mapboxAccessToken';
+  }
+  return 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+}
 
 CameraFit? fitTracks(Iterable<List<LatLng>> tracks) {
   final points = tracks.expand((track) => track).toList();
@@ -15,7 +26,7 @@ CameraFit? fitTracks(Iterable<List<LatLng>> tracks) {
   );
 }
 
-class RouteMap extends StatefulWidget {
+class RouteMap extends StatelessWidget {
   const RouteMap({
     super.key,
     required this.tracks,
@@ -31,23 +42,8 @@ class RouteMap extends StatefulWidget {
   final VoidCallback? locate;
 
   @override
-  State<RouteMap> createState() => _RouteMapState();
-}
-
-class _RouteMapState extends State<RouteMap> {
-  // Reuse the tile cache and HTTP client across GPS updates.
-  late final tiles = TileLayer(
-    tileProvider: widget.tileProvider,
-    urlTemplate: mapTileUrlTemplate(mapboxApiKey),
-    userAgentPackageName: 'com.example.gps_route_tracker',
-    maxNativeZoom: mapboxApiKey.isEmpty ? 19 : 20,
-  );
-
-  @override
   Widget build(BuildContext context) {
-    final tracks = widget.tracks;
-    final current = widget.current;
-    final overview = widget.controller == null;
+    final overview = controller == null;
     final colors = [
       Colors.blue,
       Colors.red,
@@ -57,7 +53,10 @@ class _RouteMapState extends State<RouteMap> {
     ];
     Color color(int i) => colors[i % colors.length];
     return FlutterMap(
-      mapController: widget.controller,
+      // flutter_map applies initialCameraFit only on first layout. Fit again
+      // when the first live fix arrives on a previously empty overview.
+      key: overview ? ValueKey(tracks.isEmpty) : null,
+      mapController: controller,
       options: MapOptions(
         initialCenter: current ?? const LatLng(50.1109, 8.6821),
         initialZoom: 14,
@@ -65,7 +64,7 @@ class _RouteMapState extends State<RouteMap> {
         maxZoom: 20,
       ),
       children: [
-        tiles,
+        _BaseTiles(provider: tileProvider),
         PolylineLayer(
           polylines: [
             for (var i = 0; i < tracks.length; i++)
@@ -105,7 +104,7 @@ class _RouteMapState extends State<RouteMap> {
               child: IconButton(
                 tooltip: 'Моё местоположение',
                 icon: const Icon(Icons.my_location),
-                onPressed: widget.locate,
+                onPressed: locate,
               ),
             ),
           ),
@@ -147,4 +146,25 @@ class _RouteMapState extends State<RouteMap> {
                   fontSize: 11, decoration: TextDecoration.underline)),
         ),
       );
+}
+
+// Keep the tile provider and its HTTP client alive across GPS updates.
+class _BaseTiles extends StatefulWidget {
+  const _BaseTiles({this.provider});
+  final TileProvider? provider;
+
+  @override
+  State<_BaseTiles> createState() => _BaseTilesState();
+}
+
+class _BaseTilesState extends State<_BaseTiles> {
+  late final tiles = TileLayer(
+    tileProvider: widget.provider,
+    urlTemplate: mapTileUrlTemplate(mapboxApiKey),
+    userAgentPackageName: 'com.example.gps_route_tracker',
+    maxNativeZoom: mapboxApiKey.isEmpty ? 19 : 20,
+  );
+
+  @override
+  Widget build(BuildContext context) => tiles;
 }

@@ -1,13 +1,14 @@
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gps_route_tracker/history.dart';
+import 'package:gps_route_tracker/main.dart';
 import 'package:gps_route_tracker/route_map.dart';
 import 'package:gps_route_tracker/routes.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _OfflineTiles extends TileProvider {
@@ -16,7 +17,89 @@ class _OfflineTiles extends TileProvider {
       MemoryImage(TileProvider.transparentImage);
 }
 
+class _HistoryDb extends Fake implements RouteDb {
+  bool deleted = false;
+
+  @override
+  Future<List<RowData>> routes() async => deleted
+      ? []
+      : [
+          const {'id': 1, 'started_at': '2026-01-01', 'distance_m': 1000}
+        ];
+
+  @override
+  Future<List<RowData>> points(int routeId) async => const [
+        {'latitude': 1, 'longitude': 2},
+        {'latitude': 3, 'longitude': 4},
+      ];
+
+  @override
+  Future<List<List<LatLng>>> tracks(int? activeId) async =>
+      deleted ? [] : [(await points(1)).map(coordinate).toList()];
+
+  @override
+  Future<void> deleteRoute(int id) async {
+    expect(id, 1);
+    deleted = true;
+  }
+}
+
 void main() {
+  testWidgets(
+      'deleting from the overview also clears the selected tracker route',
+      (tester) async {
+    // Simulate disabled location services. History works without a GPS fix.
+    const location = MethodChannel('flutter.baseflow.com/geolocator');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      location,
+      (call) async => false,
+    );
+    final store = _HistoryDb();
+    await tester.pumpWidget(MaterialApp(
+      home: TrackerPage(store: store, tileProvider: _OfflineTiles()),
+    ));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('История'));
+    await tap(find.text('1000 м'));
+    expect(find.text('1.00 км'), findsOneWidget);
+    await tap(find.text('Все маршруты'));
+    final map = tester.widgetList<RouteMap>(find.byType(RouteMap)).last;
+    expect(map.controller, isNull);
+    expect(map.tracks, await store.tracks(null));
+    await tap(find.byTooltip('История'));
+    await tap(find.byTooltip('Удалить'));
+    await tap(find.text('Удалить'));
+    expect(store.deleted, isTrue);
+    expect(find.text('Нет записанных точек'), findsOneWidget);
+    await tap(find.text('Трекер'));
+    expect(find.text('0.00 км'), findsOneWidget);
+    expect(
+        tester.widget<RouteMap>(find.byType(RouteMap)).tracks.single, isEmpty);
+  });
+
+  testWidgets('the first live point fits after opening an empty overview',
+      (tester) async {
+    const point = LatLng(1, 2);
+    Widget overview(List<List<LatLng>> tracks) => MaterialApp(
+          home: RouteMap(tracks: tracks, tileProvider: _OfflineTiles()),
+        );
+    await tester.pumpWidget(overview([]));
+    await tester.pump();
+    expect(find.text('Нет записанных точек'), findsOneWidget);
+    await tester.pumpWidget(overview(const [
+      [point]
+    ]));
+    await tester.pump();
+    final camera = MapCamera.of(tester.element(find.byType(MarkerLayer)));
+    expect(camera.visibleBounds.contains(point), isTrue);
+    expect(find.text('Нет записанных точек'), findsNothing);
+  });
+
   testWidgets('overview fits separate lines and a single-point marker offline',
       (tester) async {
     const tracks = [

@@ -28,12 +28,17 @@ class GpsTrackerApp extends StatelessWidget {
 }
 
 class TrackerPage extends StatefulWidget {
-  const TrackerPage({super.key});
+  const TrackerPage({super.key, this.store, this.tileProvider});
+
+  final RouteDb? store;
+  final TileProvider? tileProvider;
+
   @override
   State<TrackerPage> createState() => _TrackerPageState();
 }
 
 class _TrackerPageState extends State<TrackerPage> {
+  late final store = widget.store ?? RouteDb.instance;
   final map = MapController();
   int? displayedId;
   Future<List<List<LatLng>>>? overview;
@@ -54,6 +59,7 @@ class _TrackerPageState extends State<TrackerPage> {
 
   Future<bool> _ensurePermission() async {
     if (!await Geolocator.isLocationServiceEnabled()) {
+      if (!mounted) return false;
       setState(() => error = 'Включите геолокацию на телефоне.');
       await Geolocator.openLocationSettings();
       return false;
@@ -64,6 +70,7 @@ class _TrackerPageState extends State<TrackerPage> {
     }
     if (permission == LocationPermission.denied ||
         permission == LocationPermission.deniedForever) {
+      if (!mounted) return false;
       setState(() => error = 'Разрешите приложению доступ к геопозиции.');
       if (permission == LocationPermission.deniedForever) {
         await Geolocator.openAppSettings();
@@ -87,10 +94,11 @@ class _TrackerPageState extends State<TrackerPage> {
       );
       if (!mounted || recording) return;
       setState(() => current = pos);
-      if (recenter || displayedId == null)
+      if (recenter || displayedId == null) {
         map.move(LatLng(pos.latitude, pos.longitude), 16);
+      }
     } catch (e) {
-      setState(() => error = 'Не удалось получить GPS: $e');
+      if (mounted) setState(() => error = 'Не удалось получить GPS: $e');
     }
   }
 
@@ -105,7 +113,7 @@ class _TrackerPageState extends State<TrackerPage> {
 
   Future<void> _start() async {
     if (!await _ensurePermission()) return;
-    final id = await RouteDb.instance.startRoute();
+    final id = await store.startRoute();
     if (!mounted) return;
     routeId = id;
     displayedId = id;
@@ -141,7 +149,7 @@ class _TrackerPageState extends State<TrackerPage> {
         }
         current = pos;
         track.add(LatLng(pos.latitude, pos.longitude));
-        await RouteDb.instance.addPoint(routeId!, pos);
+        await store.addPoint(routeId!, pos);
         if (mounted) {
           setState(() {});
           map.move(LatLng(pos.latitude, pos.longitude), map.camera.zoom);
@@ -157,13 +165,12 @@ class _TrackerPageState extends State<TrackerPage> {
     await subscription?.cancel();
     subscription = null;
     if (routeId != null) {
-      await RouteDb.instance.finishRoute(routeId!, distanceM);
+      await store.finishRoute(routeId!, distanceM);
     }
     if (mounted) setState(() => routeId = null);
   }
 
   Future<void> _showHistory() async {
-    final store = RouteDb.instance;
     try {
       final items = await store.routes();
       if (!mounted) return;
@@ -210,7 +217,10 @@ class _TrackerPageState extends State<TrackerPage> {
             MaterialPageRoute<void>(
               builder: (_) => Scaffold(
                 appBar: AppBar(title: Text(routeTitle(route!))),
-                body: RouteMap(tracks: saved.isEmpty ? [] : [saved]),
+                body: RouteMap(
+                  tileProvider: widget.tileProvider,
+                  tracks: saved.isEmpty ? [] : [saved],
+                ),
               ),
             ));
         return;
@@ -256,9 +266,11 @@ class _TrackerPageState extends State<TrackerPage> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: overview == null ? 0 : 1,
-        onDestinationSelected: (index) => setState(() {
-          overview = index == 0 ? null : RouteDb.instance.tracks(routeId);
-        }),
+        onDestinationSelected: changingRecording
+            ? null
+            : (index) => setState(() {
+                  overview = index == 0 ? null : store.tracks(routeId);
+                }),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.route), label: 'Трекер'),
           NavigationDestination(icon: Icon(Icons.map), label: 'Все маршруты'),
@@ -271,6 +283,7 @@ class _TrackerPageState extends State<TrackerPage> {
             children: [
               Expanded(
                 child: RouteMap(
+                  tileProvider: widget.tileProvider,
                   controller: map,
                   locate: () => _loadCurrentPosition(recenter: true),
                   tracks: [List.of(track)],
@@ -342,8 +355,9 @@ class _TrackerPageState extends State<TrackerPage> {
             FutureBuilder<List<List<LatLng>>>(
               future: overview,
               builder: (context, snapshot) {
-                if (snapshot.hasError)
+                if (snapshot.hasError) {
                   return const Center(child: Text('Ошибка загрузки маршрутов'));
+                }
                 if (snapshot.connectionState != ConnectionState.done) {
                   return const Center(child: CircularProgressIndicator());
                 }
@@ -352,6 +366,7 @@ class _TrackerPageState extends State<TrackerPage> {
                   if (recording && track.isNotEmpty) List<LatLng>.of(track),
                 ];
                 return RouteMap(
+                  tileProvider: widget.tileProvider,
                   tracks: tracks,
                   current: tracks.isEmpty && current != null
                       ? LatLng(current!.latitude, current!.longitude)

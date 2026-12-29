@@ -1,35 +1,14 @@
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
-import 'package:latlong2/latlong.dart';
 
 typedef RowData = Map<String, Object?>;
-
-const mapboxApiKey = String.fromEnvironment(
-  'MAPBOX_ACCESS_TOKEN',
-  defaultValue:
-      'pk.eyJ1IjoiZ2VvcmdlcG9wMTIzIiwiYSI6ImNrNjltMTN5aDAzeXQza21zM25xYnN4bjYifQ.ucBvn3KqtT6rTwYGsF5FYg',
-);
-
-String mapTileUrlTemplate(String mapboxAccessToken) {
-  if (mapboxAccessToken.isNotEmpty) {
-    return 'https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=$mapboxAccessToken';
-  }
-  return 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-}
 
 LatLng coordinate(RowData row) => LatLng(
       (row['latitude'] as num).toDouble(),
       (row['longitude'] as num).toDouble(),
     );
-
-Map<int, List<LatLng>> groupTracks(Iterable<RowData> rows) {
-  final tracks = <int, List<LatLng>>{};
-  for (final row in rows) {
-    (tracks[row['route_id'] as int] ??= []).add(coordinate(row));
-  }
-  return tracks;
-}
 
 class RouteDb {
   RouteDb._();
@@ -98,12 +77,12 @@ class RouteDb {
     );
   }
 
-  Future<List<Map<String, Object?>>> routes() async {
+  Future<List<RowData>> routes() async {
     final db = await database;
     return db.query('routes', orderBy: 'started_at DESC');
   }
 
-  Future<List<Map<String, Object?>>> points(int routeId) async {
+  Future<List<RowData>> points(int routeId) async {
     final db = await database;
     return db.query(
       'route_points',
@@ -115,14 +94,23 @@ class RouteDb {
 
   Future<List<List<LatLng>>> tracks(int? activeId) async {
     final db = await database;
-    final rows = await db.query(
+    final cursor = await db.queryCursor(
       'route_points',
       columns: ['route_id', 'latitude', 'longitude'],
       where: activeId == null ? null : 'route_id != ?',
       whereArgs: activeId == null ? null : [activeId],
       orderBy: 'route_id, recorded_at, id',
     );
-    return groupTracks(rows).values.toList();
+    final tracks = <int, List<LatLng>>{};
+    try {
+      while (await cursor.moveNext()) {
+        final row = cursor.current;
+        (tracks[row['route_id'] as int] ??= []).add(coordinate(row));
+      }
+    } finally {
+      await cursor.close();
+    }
+    return tracks.values.toList();
   }
 
   // Read one snapshot in batches. A LEFT JOIN keeps routes with no GPS fix.
