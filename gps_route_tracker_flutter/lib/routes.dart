@@ -4,7 +4,8 @@ typedef RowData = Map<String, Object?>;
 
 const mapboxApiKey = String.fromEnvironment(
   'MAPBOX_ACCESS_TOKEN',
-  defaultValue: 'pk.eyJ1IjoiZ2VvcmdlcG9wMTIzIiwiYSI6ImNrNjltMTN5aDAzeXQza21zM25xYnN4bjYifQ.ucBvn3KqtT6rTwYGsF5FYg',
+  defaultValue:
+      'pk.eyJ1IjoiZ2VvcmdlcG9wMTIzIiwiYSI6ImNrNjltMTN5aDAzeXQza21zM25xYnN4bjYifQ.ucBvn3KqtT6rTwYGsF5FYg',
 );
 
 String mapTileUrlTemplate(String mapboxAccessToken) {
@@ -15,9 +16,9 @@ String mapTileUrlTemplate(String mapboxAccessToken) {
 }
 
 LatLng coordinate(RowData row) => LatLng(
-  (row['latitude'] as num).toDouble(),
-  (row['longitude'] as num).toDouble(),
-);
+      (row['latitude'] as num).toDouble(),
+      (row['longitude'] as num).toDouble(),
+    );
 
 Map<int, List<LatLng>> groupTracks(Iterable<RowData> rows) {
   final tracks = <int, List<LatLng>>{};

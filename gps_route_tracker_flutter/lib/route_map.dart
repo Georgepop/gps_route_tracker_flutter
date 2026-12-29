@@ -20,11 +20,13 @@ class RouteMap extends StatelessWidget {
     super.key,
     required this.tracks,
     this.controller,
+    this.tileProvider,
     this.locate,
     this.current,
   });
   final List<List<LatLng>> tracks;
   final MapController? controller;
+  final TileProvider? tileProvider;
   final LatLng? current;
   final VoidCallback? locate;
 
@@ -49,6 +51,7 @@ class RouteMap extends StatelessWidget {
       ),
       children: [
         TileLayer(
+          tileProvider: tileProvider,
           urlTemplate: mapTileUrlTemplate(mapboxApiKey),
           userAgentPackageName: 'com.example.gps_route_tracker',
           maxNativeZoom: mapboxApiKey.isEmpty ? 19 : 20,
@@ -86,31 +89,32 @@ class RouteMap extends StatelessWidget {
               ),
             ),
           ),
-        RichAttributionWidget(
-          attributions: [
-            if (mapboxApiKey.isNotEmpty)
-              TextSourceAttribution(
-                'Mapbox',
-                onTap: () =>
-                    launchUrl(Uri.parse('https://www.mapbox.com/about/maps/')),
-              ),
-            TextSourceAttribution(
-              'OpenStreetMap contributors',
-              onTap: () => launchUrl(
-                Uri.parse('https://www.openstreetmap.org/copyright'),
-              ),
-            ),
-            if (mapboxApiKey.isNotEmpty)
-              TextSourceAttribution(
-                'Improve this map',
-                prependCopyright: false,
-                onTap: () => launchUrl(
-                  Uri.parse('https://www.mapbox.com/map-feedback/'),
-                ),
-              ),
-          ],
+        Align(
+          alignment: Alignment.bottomLeft,
+          child: Material(
+            color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.9),
+            child: Wrap(children: [
+              if (mapboxApiKey.isNotEmpty)
+                _credit('© Mapbox', 'https://www.mapbox.com/about/maps/'),
+              _credit('© OpenStreetMap contributors',
+                  'https://www.openstreetmap.org/copyright'),
+              if (mapboxApiKey.isNotEmpty)
+                _credit(
+                    'Improve this map', 'https://www.mapbox.com/map-feedback/'),
+            ]),
+          ),
         ),
       ],
     );
   }
+
+  Widget _credit(String text, String url) => InkWell(
+        onTap: () => launchUrl(Uri.parse(url)),
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Text(text,
+              style: const TextStyle(
+                  fontSize: 11, decoration: TextDecoration.underline)),
+        ),
+      );
 }

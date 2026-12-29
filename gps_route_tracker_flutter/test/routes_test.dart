@@ -1,10 +1,41 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gps_route_tracker/main.dart';
 import 'package:gps_route_tracker/route_map.dart';
 import 'package:gps_route_tracker/routes.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+class _OfflineTiles extends TileProvider {
+  @override
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) =>
+      MemoryImage(TileProvider.transparentImage);
+}
+
 void main() {
+  testWidgets('overview fits separate lines and a single-point marker offline',
+      (tester) async {
+    const tracks = [
+      [LatLng(1, 1), LatLng(2, 2)],
+      [LatLng(3, 4), LatLng(4, 5)],
+      [LatLng(-2, -3)],
+    ];
+    await tester.pumpWidget(MaterialApp(
+      home: RouteMap(tracks: tracks, tileProvider: _OfflineTiles()),
+    ));
+    await tester.pump();
+    final lines = tester.widget<PolylineLayer>(
+        find.byWidgetPredicate((w) => w is PolylineLayer));
+    expect(lines.polylines.map((line) => line.points), tracks.take(2));
+    final markers = tester.widget<MarkerLayer>(find.byType(MarkerLayer));
+    expect(markers.markers.single.point, tracks.last.single);
+    final camera = MapCamera.of(tester.element(find.byType(MarkerLayer)));
+    for (final point in tracks.expand((route) => route)) {
+      expect(camera.visibleBounds.contains(point), isTrue);
+    }
+  });
+
   test('selects Streets v12 or OpenStreetMap for an empty token', () {
     expect(
       mapTileUrlTemplate('pk.test'),

@@ -26,11 +26,11 @@ class GpsTrackerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'GPS Трекер',
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(colorSchemeSeed: Colors.blue, useMaterial3: true),
-    home: const TrackerPage(),
-  );
+        title: 'GPS Трекер',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(colorSchemeSeed: Colors.blue, useMaterial3: true),
+        home: const TrackerPage(),
+      );
 }
 
 class RouteDb {
@@ -234,32 +234,32 @@ class _TrackerPageState extends State<TrackerPage> {
       ),
     );
 
-    subscription = Geolocator.getPositionStream(locationSettings: settings)
-        .listen(
-          (pos) async {
-            if (routeId == null) return;
-            if (pos.accuracy > 50) return; // отбрасываем слишком неточные точки
-            if (current != null) {
-              final step = Geolocator.distanceBetween(
-                current!.latitude,
-                current!.longitude,
-                pos.latitude,
-                pos.longitude,
-              );
-              if (step < 500) distanceM += step; // защита от GPS-скачков
-            }
-            current = pos;
-            track.add(LatLng(pos.latitude, pos.longitude));
-            await RouteDb.instance.addPoint(routeId!, pos);
-            if (mounted) {
-              setState(() {});
-              map.move(LatLng(pos.latitude, pos.longitude), map.camera.zoom);
-            }
-          },
-          onError: (e) {
-            if (mounted) setState(() => error = 'Ошибка GPS: $e');
-          },
-        );
+    subscription =
+        Geolocator.getPositionStream(locationSettings: settings).listen(
+      (pos) async {
+        if (routeId == null) return;
+        if (pos.accuracy > 50) return; // отбрасываем слишком неточные точки
+        if (current != null) {
+          final step = Geolocator.distanceBetween(
+            current!.latitude,
+            current!.longitude,
+            pos.latitude,
+            pos.longitude,
+          );
+          if (step < 500) distanceM += step; // защита от GPS-скачков
+        }
+        current = pos;
+        track.add(LatLng(pos.latitude, pos.longitude));
+        await RouteDb.instance.addPoint(routeId!, pos);
+        if (mounted) {
+          setState(() {});
+          map.move(LatLng(pos.latitude, pos.longitude), map.camera.zoom);
+        }
+      },
+      onError: (e) {
+        if (mounted) setState(() => error = 'Ошибка GPS: $e');
+      },
+    );
   }
 
   Future<void> _stop() async {
@@ -492,9 +492,8 @@ class _TrackerPageState extends State<TrackerPage> {
                           recording ? 'Завершить запись' : 'Начать запись',
                         ),
                         style: FilledButton.styleFrom(
-                          backgroundColor: recording
-                              ? Colors.red
-                              : Colors.green,
+                          backgroundColor:
+                              recording ? Colors.red : Colors.green,
                         ),
                       ),
                     ),
@@ -535,12 +534,12 @@ class _TrackerPageState extends State<TrackerPage> {
   }
 
   Widget _metric(String label, String value) => Column(
-    children: [
-      Text(
-        value,
-        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-      ),
-      Text(label, style: const TextStyle(color: Colors.grey)),
-    ],
-  );
+        children: [
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+          ),
+          Text(label, style: const TextStyle(color: Colors.grey)),
+        ],
+      );
 }
