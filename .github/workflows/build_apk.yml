@@ -42,14 +42,8 @@ jobs:
       - name: Install locked dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Configure Google Maps
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-        env:
-          MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
-        run: |
-          if [[ -n "$MAPS_API_KEY" ]]; then
-            sed -i "s/YOUR_GOOGLE_MAPS_API_KEY/$MAPS_API_KEY/" android/app/src/main/AndroidManifest.xml
-          fi
+      - name: Test route management
+        run: flutter test --no-pub test/routes_test.dart
 
       - name: Build release APK
         run: flutter build apk --release --no-pub
