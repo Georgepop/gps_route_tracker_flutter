@@ -1,10 +1,13 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:intl/intl.dart';
-import 'package:sqflite/sqflite.dart';
-import 'package:path/path.dart' as p;
+import 'package:latlong2/latlong.dart';
+
+import 'history.dart';
+import 'route_map.dart';
+import 'routes.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,116 +20,46 @@ class GpsTrackerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'GPS Трекер',
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(colorSchemeSeed: Colors.blue, useMaterial3: true),
-    home: const TrackerPage(),
-  );
-}
-
-class RouteDb {
-  RouteDb._();
-  static final instance = RouteDb._();
-  Database? _db;
-
-  Future<Database> get database async {
-    if (_db != null) return _db!;
-    final path = p.join(await getDatabasesPath(), 'gps_routes.db');
-    _db = await openDatabase(path, version: 1, onCreate: (db, version) async {
-      await db.execute('''
-        CREATE TABLE routes(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          started_at TEXT NOT NULL,
-          finished_at TEXT,
-          distance_m REAL NOT NULL DEFAULT 0
-        )
-      ''');
-      await db.execute('''
-        CREATE TABLE route_points(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          route_id INTEGER NOT NULL,
-          latitude REAL NOT NULL,
-          longitude REAL NOT NULL,
-          altitude REAL NOT NULL,
-          speed REAL NOT NULL,
-          accuracy REAL NOT NULL,
-          recorded_at TEXT NOT NULL,
-          FOREIGN KEY(route_id) REFERENCES routes(id)
-        )
-      ''');
-    });
-    return _db!;
-  }
-
-  Future<int> startRoute() async {
-    final db = await database;
-    return db.insert('routes', {'started_at': DateTime.now().toIso8601String()});
-  }
-
-  Future<void> addPoint(int routeId, Position pos) async {
-    final db = await database;
-    await db.insert('route_points', {
-      'route_id': routeId,
-      'latitude': pos.latitude,
-      'longitude': pos.longitude,
-      'altitude': pos.altitude,
-      'speed': pos.speed,
-      'accuracy': pos.accuracy,
-      'recorded_at': pos.timestamp.toIso8601String(),
-    });
-  }
-
-  Future<void> finishRoute(int routeId, double distance) async {
-    final db = await database;
-    await db.update('routes', {
-      'finished_at': DateTime.now().toIso8601String(),
-      'distance_m': distance,
-    }, where: 'id = ?', whereArgs: [routeId]);
-  }
-
-  Future<List<Map<String, Object?>>> routes() async {
-    final db = await database;
-    return db.query('routes', orderBy: 'started_at DESC');
-  }
-
-  Future<List<Map<String, Object?>>> points(int routeId) async {
-    final db = await database;
-    return db.query('route_points', where: 'route_id = ?',
-      whereArgs: [routeId], orderBy: 'recorded_at ASC');
-  }
+        title: 'GPS Трекер',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(colorSchemeSeed: Colors.blue, useMaterial3: true),
+        home: const TrackerPage(),
+      );
 }
 
 class TrackerPage extends StatefulWidget {
-  const TrackerPage({super.key});
+  const TrackerPage({super.key, this.store, this.tileProvider});
+
+  final RouteDb? store;
+  final TileProvider? tileProvider;
+
   @override
   State<TrackerPage> createState() => _TrackerPageState();
 }
 
 class _TrackerPageState extends State<TrackerPage> {
-  GoogleMapController? map;
+  late final store = widget.store ?? RouteDb.instance;
+  final map = MapController();
+  int? displayedId;
+  Future<List<List<LatLng>>>? overview;
   StreamSubscription<Position>? subscription;
   Position? current;
   int? routeId;
-  bool recording = false;
+  bool get recording => routeId != null;
+  bool changingRecording = false;
   double distanceM = 0;
   final List<LatLng> track = [];
-  List<Map<String, Object?>> history = [];
   String? error;
 
   @override
   void initState() {
     super.initState();
-    _loadHistory();
     _loadCurrentPosition();
-  }
-
-  Future<void> _loadHistory() async {
-    history = await RouteDb.instance.routes();
-    if (mounted) setState(() {});
   }
 
   Future<bool> _ensurePermission() async {
     if (!await Geolocator.isLocationServiceEnabled()) {
+      if (!mounted) return false;
       setState(() => error = 'Включите геолокацию на телефоне.');
       await Geolocator.openLocationSettings();
       return false;
@@ -137,6 +70,7 @@ class _TrackerPageState extends State<TrackerPage> {
     }
     if (permission == LocationPermission.denied ||
         permission == LocationPermission.deniedForever) {
+      if (!mounted) return false;
       setState(() => error = 'Разрешите приложению доступ к геопозиции.');
       if (permission == LocationPermission.deniedForever) {
         await Geolocator.openAppSettings();
@@ -146,27 +80,46 @@ class _TrackerPageState extends State<TrackerPage> {
     return true;
   }
 
-  Future<void> _loadCurrentPosition() async {
+  Future<void> _loadCurrentPosition({bool recenter = false}) async {
+    if (recording && current != null) {
+      map.move(LatLng(current!.latitude, current!.longitude), 16);
+      return;
+    }
     if (!await _ensurePermission()) return;
     try {
       final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high));
-      if (!mounted) return;
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
+      );
+      if (!mounted || recording) return;
       setState(() => current = pos);
-      map?.animateCamera(CameraUpdate.newLatLngZoom(
-        LatLng(pos.latitude, pos.longitude), 16));
+      if (recenter || displayedId == null) {
+        map.move(LatLng(pos.latitude, pos.longitude), 16);
+      }
     } catch (e) {
-      setState(() => error = 'Не удалось получить GPS: $e');
+      if (mounted) setState(() => error = 'Не удалось получить GPS: $e');
+    }
+  }
+
+  Future<void> _toggleRecording() async {
+    setState(() => changingRecording = true);
+    try {
+      await (recording ? _stop() : _start());
+    } finally {
+      if (mounted) setState(() => changingRecording = false);
     }
   }
 
   Future<void> _start() async {
     if (!await _ensurePermission()) return;
-    final id = await RouteDb.instance.startRoute();
+    final id = await store.startRoute();
+    if (!mounted) return;
     routeId = id;
+    displayedId = id;
     distanceM = 0;
     track.clear();
-    setState(() { recording = true; error = null; });
+    setState(() => error = null);
 
     final settings = AndroidSettings(
       accuracy: LocationAccuracy.bestForNavigation,
@@ -180,154 +133,259 @@ class _TrackerPageState extends State<TrackerPage> {
       ),
     );
 
-    subscription = Geolocator.getPositionStream(
-      locationSettings: settings,
-    ).listen((pos) async {
-      if (routeId == null) return;
-      if (pos.accuracy > 50) return; // отбрасываем слишком неточные точки
-      if (current != null) {
-        final step = Geolocator.distanceBetween(
-          current!.latitude, current!.longitude, pos.latitude, pos.longitude);
-        if (step < 500) distanceM += step; // защита от GPS-скачков
-      }
-      current = pos;
-      track.add(LatLng(pos.latitude, pos.longitude));
-      await RouteDb.instance.addPoint(routeId!, pos);
-      if (mounted) {
-        setState(() {});
-        map?.animateCamera(CameraUpdate.newLatLng(
-          LatLng(pos.latitude, pos.longitude)));
-      }
-    }, onError: (e) {
-      if (mounted) setState(() => error = 'Ошибка GPS: $e');
-    });
+    subscription =
+        Geolocator.getPositionStream(locationSettings: settings).listen(
+      (pos) async {
+        if (routeId == null) return;
+        if (pos.accuracy > 50) return; // отбрасываем слишком неточные точки
+        if (current != null) {
+          final step = Geolocator.distanceBetween(
+            current!.latitude,
+            current!.longitude,
+            pos.latitude,
+            pos.longitude,
+          );
+          if (step < 500) distanceM += step; // защита от GPS-скачков
+        }
+        current = pos;
+        track.add(LatLng(pos.latitude, pos.longitude));
+        await store.addPoint(routeId!, pos);
+        if (mounted) {
+          setState(() {});
+          map.move(LatLng(pos.latitude, pos.longitude), map.camera.zoom);
+        }
+      },
+      onError: (e) {
+        if (mounted) setState(() => error = 'Ошибка GPS: $e');
+      },
+    );
   }
 
   Future<void> _stop() async {
     await subscription?.cancel();
     subscription = null;
     if (routeId != null) {
-      await RouteDb.instance.finishRoute(routeId!, distanceM);
+      await store.finishRoute(routeId!, distanceM);
     }
-    routeId = null;
-    setState(() => recording = false);
-    await _loadHistory();
+    if (mounted) setState(() => routeId = null);
   }
 
-  Set<Polyline> get polylines => track.length < 2 ? {} : {
-    Polyline(
-      polylineId: const PolylineId('current_track'),
-      points: track,
-      width: 5,
-      color: Colors.blue,
-    )
-  };
-
   Future<void> _showHistory() async {
-    final items = await RouteDb.instance.routes();
-    if (!mounted) return;
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: SizedBox(height: MediaQuery.of(ctx).size.height * .65,
-          child: ListView(
-            children: [
-              const ListTile(title: Text('История маршрутов',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
-              ...items.map((r) => ListTile(
-                leading: const Icon(Icons.route),
-                title: Text(DateFormat('dd.MM.yyyy HH:mm').format(
-                  DateTime.parse(r['started_at'] as String))),
-                subtitle: Text('${((r['distance_m'] as num?) ?? 0).toStringAsFixed(0)} м'),
-                onTap: () async {
-                  final pts = await RouteDb.instance.points(r['id'] as int);
-                  if (!mounted) return;
-                  Navigator.pop(ctx);
-                  setState(() {
-                    track
-                      ..clear()
-                      ..addAll(pts.map((pt) => LatLng(
-                        pt['latitude'] as double, pt['longitude'] as double)));
-                  });
-                  if (track.isNotEmpty) {
-                    map?.animateCamera(CameraUpdate.newLatLngZoom(track.first, 14));
-                  }
-                },
-              )),
-              if (items.isEmpty)
-                const ListTile(title: Text('Пока нет сохранённых маршрутов')),
-            ],
-          ),
-        ),
-      ),
-    );
+    try {
+      final items = await store.routes();
+      if (!mounted) return;
+      final selection = await showModalBottomSheet<HistorySelection>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => HistorySheet(items: items, activeId: routeId),
+      );
+      if (!mounted || selection == null) return;
+      final (action, route) = selection;
+      final id = route?['id'] as int?;
+      if (action == RouteAction.csv) {
+        await shareCsv(
+          store.csv(onlyRoute: id, activeId: routeId, liveDistance: distanceM),
+          id == null ? 'all_routes.csv' : 'route_$id.csv',
+        );
+        return;
+      }
+      if (id == null || id == routeId) return;
+      if (action == RouteAction.delete) {
+        final confirmed = await confirmDelete(context, route!);
+        if (!confirmed || !mounted || id == routeId) return;
+        await store.deleteRoute(id);
+        if (!mounted) return;
+        setState(() {
+          if (displayedId == id) {
+            displayedId = null;
+            track.clear();
+            distanceM = 0;
+          }
+          if (overview != null) overview = store.tracks(routeId);
+        });
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Маршрут удалён')));
+        return;
+      }
+      final points = await store.points(id);
+      if (!mounted) return;
+      final saved = points.map(coordinate).toList();
+      if (recording) {
+        // Inspect an earlier trip without replacing the recording in progress.
+        await Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => Scaffold(
+                appBar: AppBar(title: Text(routeTitle(route!))),
+                body: RouteMap(
+                  tileProvider: widget.tileProvider,
+                  tracks: saved.isEmpty ? [] : [saved],
+                ),
+              ),
+            ));
+        return;
+      }
+      setState(() {
+        overview = null;
+        displayedId = id;
+        distanceM = (route!['distance_m'] as num).toDouble();
+        track
+          ..clear()
+          ..addAll(saved);
+      });
+      final fit = fitTracks([track]);
+      if (fit != null) map.fitCamera(fit);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка обработки маршрута: $e')),
+        );
+      }
+    }
   }
 
   @override
   void dispose() {
     subscription?.cancel();
-    map?.dispose();
+    map.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final start = current == null
-      ? const LatLng(50.1109, 8.6821)
-      : LatLng(current!.latitude, current!.longitude);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Мой GPS-маршрут'),
-        actions: [IconButton(
-          onPressed: _showHistory,
-          icon: const Icon(Icons.history),
-          tooltip: 'История',
-        )],
+        actions: [
+          IconButton(
+            onPressed: changingRecording ? null : _showHistory,
+            icon: const Icon(Icons.history),
+            tooltip: 'История',
+          ),
+        ],
       ),
-      body: Column(children: [
-        Expanded(child: GoogleMap(
-          initialCameraPosition: CameraPosition(target: start, zoom: 14),
-          myLocationEnabled: true,
-          myLocationButtonEnabled: true,
-          polylines: polylines,
-          onMapCreated: (c) => map = c,
-        )),
-        if (error != null)
-          Padding(padding: const EdgeInsets.all(8),
-            child: Text(error!, style: const TextStyle(color: Colors.red))),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
-          child: Column(children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-              _metric('Расстояние', '${(distanceM / 1000).toStringAsFixed(2)} км'),
-              _metric('Скорость', current == null
-                ? '—' : '${(current!.speed * 3.6).clamp(0, 300).toStringAsFixed(1)} км/ч'),
-              _metric('Точек', '${track.length}'),
-            ]),
-            const SizedBox(height: 14),
-            SizedBox(width: double.infinity, height: 52,
-              child: FilledButton.icon(
-                onPressed: recording ? _stop : _start,
-                icon: Icon(recording ? Icons.stop : Icons.fiber_manual_record),
-                label: Text(recording ? 'Завершить запись' : 'Начать запись'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: recording ? Colors.red : Colors.green),
-              )),
-            const SizedBox(height: 4),
-            Text(recording
-              ? 'Запись продолжается в фоне. Не останавливайте приложение принудительно.'
-              : 'Нажмите «Начать запись», чтобы сохранить маршрут.',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall),
-          ]),
-        )
-      ]),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: overview == null ? 0 : 1,
+        onDestinationSelected: changingRecording
+            ? null
+            : (index) => setState(() {
+                  overview = index == 0 ? null : store.tracks(routeId);
+                }),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.route), label: 'Трекер'),
+          NavigationDestination(icon: Icon(Icons.map), label: 'Все маршруты'),
+        ],
+      ),
+      body: IndexedStack(
+        index: overview == null ? 0 : 1,
+        children: [
+          Column(
+            children: [
+              Expanded(
+                child: RouteMap(
+                  tileProvider: widget.tileProvider,
+                  controller: map,
+                  locate: () => _loadCurrentPosition(recenter: true),
+                  tracks: [List.of(track)],
+                  current: current == null
+                      ? null
+                      : LatLng(current!.latitude, current!.longitude),
+                ),
+              ),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Text(
+                    error!,
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _metric(
+                          'Расстояние',
+                          '${(distanceM / 1000).toStringAsFixed(2)} км',
+                        ),
+                        _metric(
+                          'Скорость',
+                          current == null
+                              ? '—'
+                              : '${(current!.speed * 3.6).clamp(0, 300).toStringAsFixed(1)} км/ч',
+                        ),
+                        _metric('Точек', '${track.length}'),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: FilledButton.icon(
+                        onPressed: changingRecording ? null : _toggleRecording,
+                        icon: Icon(
+                          recording ? Icons.stop : Icons.fiber_manual_record,
+                        ),
+                        label: Text(
+                          recording ? 'Завершить запись' : 'Начать запись',
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor:
+                              recording ? Colors.red : Colors.green,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      recording
+                          ? 'Запись продолжается в фоне. Не останавливайте приложение принудительно.'
+                          : 'Нажмите «Начать запись», чтобы сохранить маршрут.',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (overview != null)
+            FutureBuilder<List<List<LatLng>>>(
+              future: overview,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(child: Text('Ошибка загрузки маршрутов'));
+                }
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final tracks = [
+                  ...snapshot.data!,
+                  if (recording && track.isNotEmpty) List<LatLng>.of(track),
+                ];
+                return RouteMap(
+                  tileProvider: widget.tileProvider,
+                  tracks: tracks,
+                  current: tracks.isEmpty && current != null
+                      ? LatLng(current!.latitude, current!.longitude)
+                      : null,
+                );
+              },
+            ),
+        ],
+      ),
     );
   }
 
-  Widget _metric(String label, String value) => Column(children: [
-    Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-    Text(label, style: const TextStyle(color: Colors.grey)),
-  ]);
+  Widget _metric(String label, String value) => Column(
+        children: [
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+          ),
+          Text(label, style: const TextStyle(color: Colors.grey)),
+        ],
+      );
 }
