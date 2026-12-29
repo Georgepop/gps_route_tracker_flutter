@@ -1,19 +1,13 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:path/path.dart' as p;
-import 'package:share_plus/share_plus.dart';
-import 'package:sqflite/sqflite.dart';
 
+import 'history.dart';
 import 'route_map.dart';
 import 'routes.dart';
-
-enum RouteAction { view, csv, delete }
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,109 +25,6 @@ class GpsTrackerApp extends StatelessWidget {
         theme: ThemeData(colorSchemeSeed: Colors.blue, useMaterial3: true),
         home: const TrackerPage(),
       );
-}
-
-class RouteDb {
-  RouteDb._();
-  RouteDb.forTesting(Database database) : _db = database;
-  static final instance = RouteDb._();
-  Database? _db;
-
-  Future<Database> get database async {
-    if (_db != null) return _db!;
-    final path = p.join(await getDatabasesPath(), 'gps_routes.db');
-    _db = await openDatabase(path, version: 1, onCreate: createSchema);
-    return _db!;
-  }
-
-  static Future<void> createSchema(Database db, int version) async {
-    await db.execute('''
-        CREATE TABLE routes(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          started_at TEXT NOT NULL,
-          finished_at TEXT,
-          distance_m REAL NOT NULL DEFAULT 0
-        )
-      ''');
-    await db.execute('''
-        CREATE TABLE route_points(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          route_id INTEGER NOT NULL,
-          latitude REAL NOT NULL,
-          longitude REAL NOT NULL,
-          altitude REAL NOT NULL,
-          speed REAL NOT NULL,
-          accuracy REAL NOT NULL,
-          recorded_at TEXT NOT NULL,
-          FOREIGN KEY(route_id) REFERENCES routes(id)
-        )
-      ''');
-  }
-
-  Future<int> startRoute() async {
-    final db = await database;
-    return db.insert('routes', {
-      'started_at': DateTime.now().toIso8601String(),
-    });
-  }
-
-  Future<void> addPoint(int routeId, Position pos) async {
-    final db = await database;
-    await db.insert('route_points', {
-      'route_id': routeId,
-      'latitude': pos.latitude,
-      'longitude': pos.longitude,
-      'altitude': pos.altitude,
-      'speed': pos.speed,
-      'accuracy': pos.accuracy,
-      'recorded_at': pos.timestamp.toIso8601String(),
-    });
-  }
-
-  Future<void> finishRoute(int routeId, double distance) async {
-    final db = await database;
-    await db.update(
-      'routes',
-      {'finished_at': DateTime.now().toIso8601String(), 'distance_m': distance},
-      where: 'id = ?',
-      whereArgs: [routeId],
-    );
-  }
-
-  Future<List<Map<String, Object?>>> routes() async {
-    final db = await database;
-    return db.query('routes', orderBy: 'started_at DESC');
-  }
-
-  Future<List<Map<String, Object?>>> points(int routeId) async {
-    final db = await database;
-    return db.query(
-      'route_points',
-      where: 'route_id = ?',
-      whereArgs: [routeId],
-      orderBy: 'recorded_at ASC, id ASC',
-    );
-  }
-
-  Future<List<List<LatLng>>> tracks(int? activeId) async {
-    final db = await database;
-    final rows = await db.query(
-      'route_points',
-      columns: ['route_id', 'latitude', 'longitude'],
-      where: activeId == null ? null : 'route_id != ?',
-      whereArgs: activeId == null ? null : [activeId],
-      orderBy: 'route_id, recorded_at, id',
-    );
-    return groupTracks(rows).values.toList();
-  }
-
-  Future<void> deleteRoute(int id) async {
-    final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('route_points', where: 'route_id = ?', whereArgs: [id]);
-      await txn.delete('routes', where: 'id = ?', whereArgs: [id]);
-    });
-  }
 }
 
 class TrackerPage extends StatefulWidget {
@@ -271,30 +162,31 @@ class _TrackerPageState extends State<TrackerPage> {
     if (mounted) setState(() => routeId = null);
   }
 
-  Future<void> _handleRoute(RowData route, RouteAction action) async {
-    final id = route['id'] as int;
+  Future<void> _showHistory() async {
+    final store = RouteDb.instance;
     try {
-      if (action == RouteAction.delete) {
-        if (id == routeId) return;
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Удалить маршрут и все его точки?'),
-            content: Text(route['started_at'] as String),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Отмена'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Удалить'),
-              ),
-            ],
-          ),
+      final items = await store.routes();
+      if (!mounted) return;
+      final selection = await showModalBottomSheet<HistorySelection>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => HistorySheet(items: items, activeId: routeId),
+      );
+      if (!mounted || selection == null) return;
+      final (action, route) = selection;
+      final id = route?['id'] as int?;
+      if (action == RouteAction.csv) {
+        await shareCsv(
+          store.csv(onlyRoute: id, activeId: routeId, liveDistance: distanceM),
+          id == null ? 'all_routes.csv' : 'route_$id.csv',
         );
-        if (confirmed != true || !mounted || id == routeId) return;
-        await RouteDb.instance.deleteRoute(id);
+        return;
+      }
+      if (id == null || id == routeId) return;
+      if (action == RouteAction.delete) {
+        final confirmed = await confirmDelete(context, route!);
+        if (!confirmed || !mounted || id == routeId) return;
+        await store.deleteRoute(id);
         if (!mounted) return;
         setState(() {
           if (displayedId == id) {
@@ -302,108 +194,44 @@ class _TrackerPageState extends State<TrackerPage> {
             track.clear();
             distanceM = 0;
           }
-          if (overview != null) overview = RouteDb.instance.tracks(routeId);
+          if (overview != null) overview = store.tracks(routeId);
         });
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Маршрут удалён')));
         return;
       }
-      final points = await RouteDb.instance.points(id);
+      final points = await store.points(id);
       if (!mounted) return;
-      if (action == RouteAction.csv) {
-        final name = 'route_$id.csv';
-        await SharePlus.instance.share(
-          ShareParams(
-            files: [
-              XFile.fromData(
-                utf8.encode(routeCsv(route, points)),
-                mimeType: 'text/csv',
+      final saved = points.map(coordinate).toList();
+      if (recording) {
+        // Inspect an earlier trip without replacing the recording in progress.
+        await Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => Scaffold(
+                appBar: AppBar(title: Text(routeTitle(route!))),
+                body: RouteMap(tracks: saved.isEmpty ? [] : [saved]),
               ),
-            ],
-            fileNameOverrides: [name],
-          ),
-        );
-      } else if (!recording) {
-        setState(() {
-          overview = null;
-          displayedId = id;
-          distanceM = (route['distance_m'] as num).toDouble();
-          track
-            ..clear()
-            ..addAll(points.map(coordinate));
-        });
-        final fit = fitTracks([track]);
-        if (fit != null) map.fitCamera(fit);
+            ));
+        return;
       }
+      setState(() {
+        overview = null;
+        displayedId = id;
+        distanceM = (route!['distance_m'] as num).toDouble();
+        track
+          ..clear()
+          ..addAll(saved);
+      });
+      final fit = fitTracks([track]);
+      if (fit != null) map.fitCamera(fit);
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Ошибка обработки маршрута: $e')),
         );
+      }
     }
-  }
-
-  Future<void> _showHistory() async {
-    final items = await RouteDb.instance.routes();
-    if (!mounted) return;
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) {
-        void select(RowData route, RouteAction action) {
-          Navigator.pop(ctx);
-          _handleRoute(route, action);
-        }
-
-        return SafeArea(
-          child: SizedBox(
-            height: MediaQuery.sizeOf(ctx).height * .65,
-            child: ListView(
-              children: [
-                const ListTile(
-                  title: Text(
-                    'История маршрутов',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                ),
-                for (final r in items)
-                  ListTile(
-                    title: Text(
-                      DateFormat('dd.MM.yyyy HH:mm')
-                          .format(DateTime.parse(r['started_at'] as String)),
-                    ),
-                    subtitle: Text(
-                      r['id'] == routeId
-                          ? 'Идёт запись'
-                          : '${(r['distance_m'] as num).toStringAsFixed(0)} м',
-                    ),
-                    onTap: recording ? null : () => select(r, RouteAction.view),
-                    trailing: r['id'] == routeId
-                        ? null
-                        : Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: 'Экспорт CSV',
-                                icon: const Icon(Icons.share),
-                                onPressed: () => select(r, RouteAction.csv),
-                              ),
-                              IconButton(
-                                tooltip: 'Удалить',
-                                icon: const Icon(Icons.delete_outline),
-                                onPressed: () => select(r, RouteAction.delete),
-                              ),
-                            ],
-                          ),
-                  ),
-                if (items.isEmpty)
-                  const ListTile(title: Text('Пока нет сохранённых маршрутов')),
-              ],
-            ),
-          ),
-        );
-      },
-    );
   }
 
   @override
