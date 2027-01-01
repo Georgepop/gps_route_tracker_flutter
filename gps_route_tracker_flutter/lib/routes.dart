@@ -15,15 +15,16 @@ LatLng coordinate(RowData row) => LatLng(
     );
 
 class RouteDb {
-  RouteDb._() {
+  static PointUploader? _configuredUploader() {
     const url = String.fromEnvironment('TRACKER_URL');
-    if (url.isNotEmpty) uploader = PointUploader(url);
+    return url.isEmpty ? null : PointUploader(url);
   }
 
+  RouteDb._() : uploader = _configuredUploader();
   RouteDb.forTesting(Database database, {this.uploader}) : _db = database;
   static final instance = RouteDb._();
 
-  PointUploader? uploader;
+  final PointUploader? uploader;
   bool _sending = false;
   bool _requested = false;
   Database? _db;

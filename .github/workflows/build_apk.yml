@@ -53,7 +53,8 @@ jobs:
             mkdir -p ~/.android
             umask 077
             printf '%s' "$KEYSTORE" | base64 --decode > ~/.android/debug.keystore
-            keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey
+            digest=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+            echo "EXPECTED_SIGNER=$digest" >> "$GITHUB_ENV"
           elif [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/tags/* ]]; then
             echo "::error::Set ANDROID_KEYSTORE_BASE64 to the permanent Android signing keystore before distributing updates. See README."
             exit 1
@@ -70,7 +71,10 @@ jobs:
         run: |
           apk=build/app/outputs/flutter-apk/app-release.apk
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/signature"
+          if [[ -n "$EXPECTED_SIGNER" ]]; then
+            grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_SIGNER" "$RUNNER_TEMP/signature"
+          fi
           info=$("$tools/aapt" dump badging "$apk")
           grep -F "launchable-activity: name='com.example.gps_route_tracker.MainActivity'" <<< "$info"
           grep -F "android.permission.ACCESS_FINE_LOCATION" <<< "$info"

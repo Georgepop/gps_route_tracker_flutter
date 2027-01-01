@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:gps_route_tracker/history.dart';
 import 'package:gps_route_tracker/main.dart';
 import 'package:gps_route_tracker/route_map.dart';
@@ -203,11 +205,8 @@ void main() {
     final device = (await db.query('installation')).single['device_id'];
     expect(await store.csv().join(), contains('1,$device,time,2.0,3.0,4.0,6,6.0'));
     expect(await db.query('pending'), isEmpty);
-    await db.execute("INSERT INTO route_points VALUES (2,1,2,3,4,5.7,6,'new')");
-    await db.insert('pending', {
-      'point_id': 2,
-      'endpoint': 'https://example.invalid/points',
-    });
+    final timestamp = DateTime.utc(2026);
+    final sent = Completer<void>();
     var attempts = 0;
     final target = PointUploader('https://example.invalid/points',
         client: MockClient((request) async {
@@ -216,14 +215,31 @@ void main() {
       final data = jsonDecode(request.body);
       expect(data, {
         'device_id': device, 'point_id': 2, 'route_id': 1,
-        'recorded_at': 'new', 'latitude': 2, 'longitude': 3,
+        'recorded_at': timestamp.toIso8601String(), 'latitude': 2, 'longitude': 3,
         'altitude': 4, 'speed': 6, 'accuracy': 6,
       });
       expect(data['speed'], isA<int>());
-      return http.Response('', ++attempts == 1 ? 503 : 200);
+      if (++attempts == 1) {
+        sent.complete();
+        return http.Response('', 503);
+      }
+      return http.Response('', 200);
     }));
-    store.uploader = target;
-    await store.flush();
+    final recording = RouteDb.forTesting(db, uploader: target);
+    await recording.addPoint(1, Position(
+      latitude: 2,
+      longitude: 3,
+      timestamp: timestamp,
+      accuracy: 6,
+      altitude: 4,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 5.7,
+      speedAccuracy: 0,
+    ));
+    await sent.future;
+    expect(await db.query('pending'), hasLength(1));
     await db.close();
     final reopened = await open(2);
     addTearDown(reopened.close);
