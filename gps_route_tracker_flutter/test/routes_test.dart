@@ -1,13 +1,19 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:gps_route_tracker/history.dart';
 import 'package:gps_route_tracker/main.dart';
 import 'package:gps_route_tracker/route_map.dart';
 import 'package:gps_route_tracker/routes.dart';
+import 'package:gps_route_tracker/upload.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -172,11 +178,78 @@ void main() {
     sqfliteFfiInit();
     final db = await databaseFactoryFfi.openDatabase(
       inMemoryDatabasePath,
-      options: OpenDatabaseOptions(version: 1, onCreate: RouteDb.createSchema),
+      options: OpenDatabaseOptions(version: 2, onCreate: RouteDb.createSchema),
     );
     addTearDown(db.close);
     return RouteDb.forTesting(db);
   }
+
+  test('upgrade preserves history and retries only queued points', () async {
+    sqfliteFfiInit();
+    final directory = await Directory.systemTemp.createTemp();
+    addTearDown(() => directory.delete(recursive: true));
+    Future<Database> open(int version) => databaseFactoryFfi.openDatabase(
+          '${directory.path}/gps_routes.db',
+          options: OpenDatabaseOptions(
+            version: version,
+            onCreate: RouteDb.createSchema,
+            onUpgrade: RouteDb.upgrade,
+          ),
+        );
+    final old = await open(1);
+    await old.execute("INSERT INTO routes VALUES (1, 'start', 'end', 20)");
+    await old.execute("INSERT INTO route_points VALUES (1,1,2,3,4,5.7,6,'time')");
+    await old.close();
+    final db = await open(2);
+    final store = RouteDb.forTesting(db);
+    final device = (await db.query('installation')).single['device_id'];
+    expect(await store.csv().join(), contains('1,$device,time,2.0,3.0,4.0,6,6.0'));
+    expect(await db.query('pending'), isEmpty);
+    final timestamp = DateTime.utc(2026);
+    final sent = Completer<void>();
+    var attempts = 0;
+    final target = PointUploader('https://example.invalid/points',
+        client: MockClient((request) async {
+      expect(request.method, 'POST');
+      expect(request.url.path, '/points');
+      final data = jsonDecode(request.body);
+      expect(data, {
+        'device_id': device, 'point_id': 2, 'route_id': 1,
+        'recorded_at': timestamp.toIso8601String(), 'latitude': 2, 'longitude': 3,
+        'altitude': 4, 'speed': 6, 'accuracy': 6,
+      });
+      expect(data['speed'], isA<int>());
+      if (++attempts == 1) {
+        sent.complete();
+        return http.Response('', 503);
+      }
+      return http.Response('', 200);
+    }));
+    final recording = RouteDb.forTesting(db, uploader: target);
+    await recording.addPoint(1, Position(
+      latitude: 2,
+      longitude: 3,
+      timestamp: timestamp,
+      accuracy: 6,
+      altitude: 4,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 5.7,
+      speedAccuracy: 0,
+    ));
+    await sent.future;
+    expect(await db.query('pending'), hasLength(1));
+    await db.close();
+    final reopened = await open(2);
+    addTearDown(reopened.close);
+    final resumed = RouteDb.forTesting(reopened, uploader: target);
+    await resumed.flush();
+    await resumed.flush();
+    expect(attempts, 2);
+    expect(await reopened.query('pending'), isEmpty);
+    expect(await resumed.points(1), hasLength(2));
+  });
 
   test(
       'one CSV shares every route in point order, including live and empty routes',
@@ -184,7 +257,7 @@ void main() {
     final store = await openStore();
     final db = await store.database;
     const header =
-        'route_id,started_at,finished_at,distance_m,recorded_at,latitude,longitude,altitude,speed,accuracy\r\n';
+        'route_id,device_id,recorded_at,latitude,longitude,altitude,speed,accuracy\r\n';
     expect(await store.csv().join(), header);
     await db.execute('''
       INSERT INTO routes VALUES
@@ -198,12 +271,14 @@ void main() {
         (2, 3, 7, 8, 9, 0, 1, '2026-01-04T01:00:00Z'),
         (3, 1, -1.25, 2, 3, 4, 5, '2026-01-01T01:00:00Z')
     ''');
-    const first =
-        '1,2026-01-01,2026-01-02,12.0,2026-01-01T01:00:00Z,-1.25,2.0,3.0,4.0,5.0\r\n'
-        '1,2026-01-01,2026-01-02,12.0,2026-01-01T02:00:00Z,2.0,3.0,4.0,5.0,6.0\r\n';
-    const empty = '2,2026-01-03,,0.0,,,,,,\r\n';
-    const live =
-        '3,2026-01-04,,17.5,2026-01-04T01:00:00Z,7.0,8.0,9.0,0.0,1.0\r\n';
+    final device = (await db.query('installation')).single['device_id'];
+    expect(device, matches(RegExp(r'^[0-9a-f]{32}$')));
+    final first =
+        '1,$device,2026-01-01T01:00:00Z,-1.25,2.0,3.0,4,5.0\r\n'
+        '1,$device,2026-01-01T02:00:00Z,2.0,3.0,4.0,5,6.0\r\n';
+    final empty = '2,$device,,,,,,\r\n';
+    final live =
+        '3,$device,2026-01-04T01:00:00Z,7.0,8.0,9.0,0,1.0\r\n';
     expect(await store.csv(onlyRoute: 1).join(), '$header$first');
 
     const channel = MethodChannel('dev.fluttercommunity.plus/share');
@@ -219,11 +294,10 @@ void main() {
       return '';
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    await shareCsv(
-        store.csv(activeId: 3, liveDistance: 17.5), 'all_routes.csv');
+    await shareCsv(store.csv(), 'all_routes.csv');
     expect(await file.exists(), isFalse);
     await store.deleteRoute(1);
-    expect(await store.csv(activeId: 3, liveDistance: 17.5).join(),
+    expect(await store.csv().join(),
         '$header$empty$live');
   });
 
