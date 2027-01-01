@@ -1,7 +1,7 @@
 name: gps_route_tracker
 description: Personal GPS route tracker with background recording.
 publish_to: 'none'
-version: 1.1.1+4
+version: 1.2.0+5
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -17,6 +17,7 @@ dependencies:
   sqflite: ^2.4.2
   path: ^1.9.1
   intl: ^0.20.2
+  http: ^1.7.0
 
 dev_dependencies:
   flutter_test:

@@ -45,8 +45,26 @@ jobs:
       - name: Test route management
         run: flutter test --no-pub test/routes_test.dart
 
+      - name: Restore the Android update key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -n "$KEYSTORE" ]]; then
+            mkdir -p ~/.android
+            umask 077
+            printf '%s' "$KEYSTORE" | base64 --decode > ~/.android/debug.keystore
+            keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey
+          elif [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "::error::Set ANDROID_KEYSTORE_BASE64 to the permanent Android signing keystore before distributing updates. See README."
+            exit 1
+          else
+            echo "::warning::Temporary test signature. Do not use this APK to upgrade an installation."
+          fi
+
       - name: Build release APK
-        run: flutter build apk --release --no-pub
+        env:
+          TRACKER_URL: ${{ vars.TRACKER_URL }}
+        run: flutter build apk --release --no-pub --dart-define="TRACKER_URL=$TRACKER_URL"
 
       - name: Verify APK signature, launcher and tracker permissions
         run: |

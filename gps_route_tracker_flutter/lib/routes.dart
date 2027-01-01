@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
+
+import 'upload.dart';
 
 typedef RowData = Map<String, Object?>;
 
@@ -11,15 +15,29 @@ LatLng coordinate(RowData row) => LatLng(
     );
 
 class RouteDb {
-  RouteDb._();
+  RouteDb._() {
+    const url = String.fromEnvironment('TRACKER_URL');
+    if (url.isNotEmpty) uploader = PointUploader(url);
+  }
+
+  PointUploader? uploader;
+  bool _sending = false;
+  bool _requested = false;
   RouteDb.forTesting(Database database) : _db = database;
-  static final instance = RouteDb._();
+  static final instance = RouteDb._() {
+    const url = String.fromEnvironment('TRACKER_URL');
+    if (url.isNotEmpty) uploader = PointUploader(url);
+  }
+
+  PointUploader? uploader;
+  bool _sending = false;
+  bool _requested = false;
   Database? _db;
 
   Future<Database> get database async {
     if (_db != null) return _db!;
     final path = p.join(await getDatabasesPath(), 'gps_routes.db');
-    _db = await openDatabase(path, version: 1, onCreate: createSchema);
+    _db = await openDatabase(path, version: 2, onCreate: createSchema, onUpgrade: upgrade);
     return _db!;
   }
 
@@ -39,12 +57,19 @@ class RouteDb {
           latitude REAL NOT NULL,
           longitude REAL NOT NULL,
           altitude REAL NOT NULL,
-          speed REAL NOT NULL,
+          speed ${version == 1 ? "REAL" : "INTEGER"} NOT NULL,
           accuracy REAL NOT NULL,
           recorded_at TEXT NOT NULL,
           FOREIGN KEY(route_id) REFERENCES routes(id)
         )
       ''');
+    if (version >= 2) await upgrade(db, 1, version);
+  }
+
+  static Future<void> upgrade(Database db, int oldVersion, int version) async {
+    await db.execute('CREATE TABLE installation (device_id TEXT NOT NULL)');
+    await db.execute('INSERT INTO installation VALUES (lower(hex(randomblob(16))))');
+    await db.execute('CREATE TABLE pending (point_id INTEGER PRIMARY KEY)');
   }
 
   Future<int> startRoute() async {
@@ -56,15 +81,54 @@ class RouteDb {
 
   Future<void> addPoint(int routeId, Position pos) async {
     final db = await database;
-    await db.insert('route_points', {
+    final point = {
       'route_id': routeId,
       'latitude': pos.latitude,
       'longitude': pos.longitude,
       'altitude': pos.altitude,
-      'speed': pos.speed,
+      'speed': pos.speed.round(),
       'accuracy': pos.accuracy,
       'recorded_at': pos.timestamp.toIso8601String(),
+    };
+    await db.transaction((txn) async {
+      final id = await txn.insert('route_points', point);
+      if (uploader != null) await txn.insert('pending', {'point_id': id});
     });
+    unawaited(flush());
+  }
+
+  // Only queue new fixes recorded with an endpoint configured. Keep offline
+  // points until acknowledged, without holding a transaction during network IO.
+  Future<void> flush() async {
+    final target = uploader;
+    if (target == null) return;
+    if (_sending) {
+      _requested = true;
+      return;
+    }
+    _sending = true;
+    try {
+      final db = await database;
+      do {
+        _requested = false;
+        final rows = await db.rawQuery('''
+          SELECT device_id, point_id, route_id, recorded_at, latitude, longitude,
+                 altitude, CAST(ROUND(speed) AS INTEGER) AS speed, accuracy
+          FROM pending JOIN route_points ON route_points.id = point_id
+          CROSS JOIN installation ORDER BY point_id LIMIT 1
+        ''');
+        if (rows.isEmpty) continue;
+        if (!await target.send(rows.single)) return;
+        await db.delete('pending', where: 'point_id = ?', whereArgs: [rows.single['point_id']]);
+        _requested = true;
+      } while (_requested);
+    } on Exception catch (error) {
+      if (const bool.fromEnvironment('TRACE_UPLOAD')) {
+        print('Point upload deferred (${error.runtimeType})');
+      }
+    } finally {
+      _sending = false;
+    }
   }
 
   Future<void> finishRoute(int routeId, double distance) async {
@@ -114,13 +178,10 @@ class RouteDb {
   }
 
   // Read one snapshot in batches. A LEFT JOIN keeps routes with no GPS fix.
-  Stream<String> csv(
-      {int? onlyRoute, int? activeId, double? liveDistance}) async* {
+  Stream<String> csv({int? onlyRoute}) async* {
     const fields = [
       'route_id',
-      'started_at',
-      'finished_at',
-      'distance_m',
+      'device_id',
       'recorded_at',
       'latitude',
       'longitude',
@@ -131,22 +192,16 @@ class RouteDb {
     yield '${fields.join(',')}\r\n';
     final db = await database;
     final cursor = await db.rawQueryCursor('''
-      SELECT r.id AS route_id, r.started_at, r.finished_at, r.distance_m,
-             p.recorded_at, p.latitude, p.longitude, p.altitude, p.speed, p.accuracy
-      FROM routes r LEFT JOIN route_points p ON p.route_id = r.id
+      SELECT r.id AS route_id, device_id,
+             p.recorded_at, p.latitude, p.longitude, p.altitude, CAST(ROUND(p.speed) AS INTEGER) AS speed, p.accuracy
+      FROM routes r CROSS JOIN installation LEFT JOIN route_points p ON p.route_id = r.id
       ${onlyRoute == null ? '' : 'WHERE r.id = ?'}
       ORDER BY r.id, p.recorded_at, p.id
     ''', onlyRoute == null ? null : [onlyRoute]);
     try {
       while (await cursor.moveNext()) {
         final row = cursor.current;
-        // All stored values are numbers or ISO 8601 timestamps.
-        final values = fields.map((key) {
-          if (key == 'distance_m' && row['route_id'] == activeId) {
-            return liveDistance ?? row[key];
-          }
-          return row[key] ?? '';
-        });
+        final values = fields.map((key) => row[key] ?? '');
         yield '${values.join(',')}\r\n';
       }
     } finally {
@@ -157,6 +212,9 @@ class RouteDb {
   Future<void> deleteRoute(int id) async {
     final db = await database;
     await db.transaction((txn) async {
+      await txn.delete('pending',
+          where: 'point_id IN (SELECT id FROM route_points WHERE route_id = ?)',
+          whereArgs: [id]);
       await txn.delete('route_points', where: 'route_id = ?', whereArgs: [id]);
       await txn.delete('routes', where: 'id = ?', whereArgs: [id]);
     });

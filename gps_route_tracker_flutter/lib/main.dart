@@ -12,6 +12,7 @@ import 'routes.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RouteDb.instance.database;
+  unawaited(RouteDb.instance.flush());
   runApp(const GpsTrackerApp());
 }
 
@@ -89,7 +90,7 @@ class _TrackerPageState extends State<TrackerPage> {
     try {
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
+          accuracy: LocationAccuracy.medium,
         ),
       );
       if (!mounted || recording) return;
@@ -122,9 +123,9 @@ class _TrackerPageState extends State<TrackerPage> {
     setState(() => error = null);
 
     final settings = AndroidSettings(
-      accuracy: LocationAccuracy.bestForNavigation,
-      distanceFilter: 5,
-      intervalDuration: const Duration(seconds: 5),
+      accuracy: LocationAccuracy.medium,
+      distanceFilter: 30,
+      intervalDuration: const Duration(seconds: 15),
       foregroundNotificationConfig: const ForegroundNotificationConfig(
         notificationTitle: 'GPS Трекер активен',
         notificationText: 'Записывается ваш маршрут в фоновом режиме',
@@ -137,7 +138,6 @@ class _TrackerPageState extends State<TrackerPage> {
         Geolocator.getPositionStream(locationSettings: settings).listen(
       (pos) async {
         if (routeId == null) return;
-        if (pos.accuracy > 50) return; // отбрасываем слишком неточные точки
         if (current != null) {
           final step = Geolocator.distanceBetween(
             current!.latitude,
@@ -184,7 +184,7 @@ class _TrackerPageState extends State<TrackerPage> {
       final id = route?['id'] as int?;
       if (action == RouteAction.csv) {
         await shareCsv(
-          store.csv(onlyRoute: id, activeId: routeId, liveDistance: distanceM),
+          store.csv(onlyRoute: id),
           id == null ? 'all_routes.csv' : 'route_$id.csv',
         );
         return;
