@@ -204,7 +204,10 @@ void main() {
     expect(await store.csv().join(), contains('1,$device,time,2.0,3.0,4.0,6,6.0'));
     expect(await db.query('pending'), isEmpty);
     await db.execute("INSERT INTO route_points VALUES (2,1,2,3,4,5.7,6,'new')");
-    await db.insert('pending', {'point_id': 2});
+    await db.insert('pending', {
+      'point_id': 2,
+      'endpoint': 'https://example.invalid/points',
+    });
     var attempts = 0;
     final target = PointUploader('https://example.invalid/points',
         client: MockClient((request) async {
@@ -224,7 +227,7 @@ void main() {
     await db.close();
     final reopened = await open(2);
     addTearDown(reopened.close);
-    final resumed = RouteDb.forTesting(reopened)..uploader = target;
+    final resumed = RouteDb.forTesting(reopened, uploader: target);
     await resumed.flush();
     await resumed.flush();
     expect(attempts, 2);
@@ -275,8 +278,7 @@ void main() {
       return '';
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    await shareCsv(
-        store.csv(), 'all_routes.csv');
+    await shareCsv(store.csv(), 'all_routes.csv');
     expect(await file.exists(), isFalse);
     await store.deleteRoute(1);
     expect(await store.csv().join(),

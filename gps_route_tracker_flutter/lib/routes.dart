@@ -20,14 +20,8 @@ class RouteDb {
     if (url.isNotEmpty) uploader = PointUploader(url);
   }
 
-  PointUploader? uploader;
-  bool _sending = false;
-  bool _requested = false;
-  RouteDb.forTesting(Database database) : _db = database;
-  static final instance = RouteDb._() {
-    const url = String.fromEnvironment('TRACKER_URL');
-    if (url.isNotEmpty) uploader = PointUploader(url);
-  }
+  RouteDb.forTesting(Database database, {this.uploader}) : _db = database;
+  static final instance = RouteDb._();
 
   PointUploader? uploader;
   bool _sending = false;
@@ -37,7 +31,8 @@ class RouteDb {
   Future<Database> get database async {
     if (_db != null) return _db!;
     final path = p.join(await getDatabasesPath(), 'gps_routes.db');
-    _db = await openDatabase(path, version: 2, onCreate: createSchema, onUpgrade: upgrade);
+    _db = await openDatabase(path,
+        version: 2, onCreate: createSchema, onUpgrade: upgrade);
     return _db!;
   }
 
@@ -69,7 +64,7 @@ class RouteDb {
   static Future<void> upgrade(Database db, int oldVersion, int version) async {
     await db.execute('CREATE TABLE installation (device_id TEXT NOT NULL)');
     await db.execute('INSERT INTO installation VALUES (lower(hex(randomblob(16))))');
-    await db.execute('CREATE TABLE pending (point_id INTEGER PRIMARY KEY)');
+    await db.execute('CREATE TABLE pending (point_id INTEGER PRIMARY KEY, endpoint TEXT NOT NULL)');
   }
 
   Future<int> startRoute() async {
@@ -92,7 +87,12 @@ class RouteDb {
     };
     await db.transaction((txn) async {
       final id = await txn.insert('route_points', point);
-      if (uploader != null) await txn.insert('pending', {'point_id': id});
+      if (uploader != null) {
+        await txn.insert('pending', {
+          'point_id': id,
+          'endpoint': uploader!.endpoint.toString(),
+        });
+      }
     });
     unawaited(flush());
   }
@@ -115,11 +115,12 @@ class RouteDb {
           SELECT device_id, point_id, route_id, recorded_at, latitude, longitude,
                  altitude, CAST(ROUND(speed) AS INTEGER) AS speed, accuracy
           FROM pending JOIN route_points ON route_points.id = point_id
-          CROSS JOIN installation ORDER BY point_id LIMIT 1
-        ''');
+          CROSS JOIN installation WHERE endpoint = ? ORDER BY point_id LIMIT 1
+        ''', [target.endpoint.toString()]);
         if (rows.isEmpty) continue;
         if (!await target.send(rows.single)) return;
-        await db.delete('pending', where: 'point_id = ?', whereArgs: [rows.single['point_id']]);
+        await db.delete('pending',
+            where: 'point_id = ?', whereArgs: [rows.single['point_id']]);
         _requested = true;
       } while (_requested);
     } on Exception catch (error) {
